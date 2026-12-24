@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Floating Lens</string>
+    <string name="service_desc">Ek click me screen capture karke Google Lens OCR me open karta hai.</string>
+</resources>
