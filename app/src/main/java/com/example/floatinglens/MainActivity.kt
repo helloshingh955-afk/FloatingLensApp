@@ -2,42 +2,56 @@ package com.example.floatinglens
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import android.text.TextUtils
 import android.widget.Toast
 
 class MainActivity : Activity() {
 
+    private var permissionRequested = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        checkAndStart()
+    }
 
-        if (isAccessibilityEnabled()) {
-            // Agar button close kar diya tha, toh wapas dikha dega
-            sendBroadcast(Intent("com.example.floatinglens.SHOW_BUTTON").setPackage(packageName))
-            finish()
-        } else {
-            Toast.makeText(
-                this,
-                "Downloaded apps me jaakar 'Floating Lens' ko ON karein",
-                Toast.LENGTH_LONG
-            ).show()
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            finish()
+    override fun onResume() {
+        super.onResume()
+        if (permissionRequested) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (Settings.canDrawOverlays(this)) {
+                    startFloatingService()
+                }
+                finish()
+            }, 500)
         }
     }
 
-    private fun isAccessibilityEnabled(): Boolean {
-        val expected = "$packageName/${LensAccessibilityService::class.java.canonicalName}"
-        val enabledServices = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        val splitter = TextUtils.SimpleStringSplitter(':')
-        splitter.setString(enabledServices)
-        while (splitter.hasNext()) {
-            if (splitter.next().equals(expected, ignoreCase = true)) return true
+    private fun checkAndStart() {
+        if (Settings.canDrawOverlays(this)) {
+            startFloatingService()
+            finish()
+        } else if (!permissionRequested) {
+            permissionRequested = true
+            Toast.makeText(this, "Floating Lens ko Allow karein", Toast.LENGTH_SHORT).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
         }
-        return false
+    }
+
+    private fun startFloatingService() {
+        val serviceIntent = Intent(this, FloatingLensService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
+        }
     }
 }
