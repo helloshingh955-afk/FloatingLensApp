@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -179,7 +180,7 @@ class FloatingLensService : Service() {
         if (captureRequested) {
             captureRequested = false
             floatingIcon?.visibility = View.VISIBLE
-            Toast.makeText(this, "Screen static thi, dubara tap karein", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Frame nahi mila, dubara tap karein", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -190,12 +191,10 @@ class FloatingLensService : Service() {
         }
         if (captureRequested) return
 
-        // Button hide hote hi screen redraw hogi aur fresh frame capture ho jaayega
+        // Pehle capture flag ON karein, phir button hide karein taaki exact naya frame capture ho
+        captureRequested = true
         floatingIcon?.visibility = View.INVISIBLE
-        mainHandler.postDelayed({
-            captureRequested = true
-            mainHandler.postDelayed(captureTimeoutRunnable, 1500)
-        }, 80)
+        mainHandler.postDelayed(captureTimeoutRunnable, 1500)
     }
 
     private fun setupViews() {
@@ -211,7 +210,6 @@ class FloatingLensService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // Neeche wala Cross (X) button
         val closeSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 56f, metrics).toInt()
         closeView = TextView(this).apply {
             text = "✕"
@@ -237,7 +235,6 @@ class FloatingLensService : Service() {
         }
         windowManager.addView(closeView, closeParams)
 
-        // Exact 0.8 x 0.8 cm Floating Lens Icon
         val sizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_MM, 8f, metrics).toInt()
         floatingIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_lens_custom)
@@ -322,6 +319,7 @@ class FloatingLensService : Service() {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "image/jpeg"
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("lens_capture", uri)
                     setPackage(pkg)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -335,6 +333,7 @@ class FloatingLensService : Service() {
         val fallback = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("lens_capture", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(Intent.createChooser(fallback, "Open with Google Lens").apply {
