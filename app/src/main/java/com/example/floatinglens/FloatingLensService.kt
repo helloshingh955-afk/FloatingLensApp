@@ -20,6 +20,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.TypedValue
@@ -47,11 +48,21 @@ class FloatingLensService : Service() {
     private var imageReader: ImageReader? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+
     @Volatile private var captureRequested = false
     private var captureWidth = 0
     private var captureHeight = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        captureThread = HandlerThread("LensCaptureThread").apply { start() }
+        captureHandler = Handler(captureThread!!.looper)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
@@ -70,7 +81,7 @@ class FloatingLensService : Service() {
             mediaProjection = mpm.getMediaProjection(resultCode, data)
             mediaProjection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
-                    stopSelf()
+                    mainHandler.post { stopSelf() }
                 }
             }, mainHandler)
 
@@ -78,6 +89,8 @@ class FloatingLensService : Service() {
 
             if (floatingIcon == null) {
                 setupViews()
+            } else {
+                restoreButton()
             }
         }
         return START_NOT_STICKY
@@ -94,7 +107,7 @@ class FloatingLensService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
             val notification = Notification.Builder(this, channelId)
-                .setContentTitle("Floating Lens OCR Active")
+                .setContentTitle("Floating Lens Active")
                 .setSmallIcon(R.drawable.ic_lens_custom)
                 .build()
 
@@ -112,7 +125,7 @@ class FloatingLensService : Service() {
         captureHeight = metrics.heightPixels
         val density = metrics.densityDpi
 
-        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = try {
                 reader.acquireLatestImage()
@@ -146,7 +159,7 @@ class FloatingLensService : Service() {
 
                 val file = File(cacheDir, "lens_capture.jpg")
                 FileOutputStream(file).use { out ->
-                    croppedBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    croppedBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 }
                 croppedBitmap.recycle()
 
@@ -155,14 +168,19 @@ class FloatingLensService : Service() {
                     "com.example.floatinglens.fileprovider",
                     file
                 )
-                openImageInGoogleLens(uri)
+                mainHandler.post {
+                    restoreButton()
+                    openImageInGoogleLens(uri)
+                }
             } catch (e: Exception) {
-                Toast.makeText(this, "Capture error: ${e.message}", Toast.LENGTH_SHORT).show()
+                mainHandler.post {
+                    restoreButton()
+                    Toast.makeText(this, "Capture error: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 image.close()
-                floatingIcon?.visibility = View.VISIBLE
             }
-        }, mainHandler)
+        }, captureHandler)
 
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "LensCaptureDisplay",
@@ -172,33 +190,47 @@ class FloatingLensService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader?.surface,
             null,
-            mainHandler
+            captureHandler
         )
+    }
+
+    private fun restoreButton() {
+        floatingIcon?.let {
+            it.alpha = 0.92f
+            it.visibility = View.VISIBLE
+            try {
+                windowManager.updateViewLayout(it, params)
+            } catch (_: Exception) {}
+        }
     }
 
     private val captureTimeoutRunnable = Runnable {
         if (captureRequested) {
             captureRequested = false
-            floatingIcon?.visibility = View.VISIBLE
-            Toast.makeText(this, "Frame nahi mila, dubara tap karein", Toast.LENGTH_SHORT).show()
+            restoreButton()
+            Toast.makeText(this, "Capture retry karein", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun triggerCapture() {
         if (mediaProjection == null || virtualDisplay == null) {
-            Toast.makeText(this, "App khol kar dubara Start dabayein", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "App khol kar Start dabayein", Toast.LENGTH_SHORT).show()
             return
         }
         if (captureRequested) return
 
-        // Pehle capture flag ON karein, phir button hide karein taaki exact naya frame capture ho
+        // Pehle button transparent karke layout update karein taaki 100% naya frame aaye
         captureRequested = true
-        floatingIcon?.visibility = View.INVISIBLE
-        mainHandler.postDelayed(captureTimeoutRunnable, 1500)
+        floatingIcon?.let {
+            it.alpha = 0f
+            try {
+                windowManager.updateViewLayout(it, params)
+            } catch (_: Exception) {}
+        }
+        mainHandler.postDelayed(captureTimeoutRunnable, 2000)
     }
 
     private fun setupViews() {
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val metrics = resources.displayMetrics
         val screenWidth = metrics.widthPixels
         val screenHeight = metrics.heightPixels
@@ -308,37 +340,40 @@ class FloatingLensService : Service() {
     }
 
     private fun openImageInGoogleLens(uri: Uri) {
-        val packagesToTry = listOf(
-            "com.google.ar.lens",
-            "com.google.android.googlequicksearchbox"
-        )
-
-        for (pkg in packagesToTry) {
-            try {
-                grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/jpeg"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri("lens_capture", uri)
-                    setPackage(pkg)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
-                return
-            } catch (_: Exception) {
-                // Next package try karein
-            }
-        }
-
-        val fallback = Intent(Intent.ACTION_SEND).apply {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData.newRawUri("lens_capture", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        startActivity(Intent.createChooser(fallback, "Open with Google Lens").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+
+        val resolved = packageManager.queryIntentActivities(sendIntent, 0)
+        val lensActivity = resolved.firstOrNull {
+            it.activityInfo.packageName == "com.google.ar.lens"
+        } ?: resolved.firstOrNull {
+            it.activityInfo.packageName == "com.google.android.googlequicksearchbox" &&
+                    it.activityInfo.name.contains("lens", ignoreCase = true)
+        } ?: resolved.firstOrNull {
+            it.activityInfo.packageName == "com.google.android.googlequicksearchbox"
+        }
+
+        if (lensActivity != null) {
+            val pkg = lensActivity.activityInfo.packageName
+            grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            sendIntent.setClassName(pkg, lensActivity.activityInfo.name)
+            try {
+                startActivity(sendIntent)
+                return
+            } catch (_: Exception) {}
+        }
+
+        try {
+            startActivity(Intent.createChooser(sendIntent, "Open with Google Lens").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (_: Exception) {
+            Toast.makeText(this, "Google Lens open nahi ho paya", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun cleanupProjection() {
@@ -354,6 +389,8 @@ class FloatingLensService : Service() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         cleanupProjection()
+        captureThread?.quitSafely()
+        captureThread = null
         floatingIcon?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         closeView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         floatingIcon = null
