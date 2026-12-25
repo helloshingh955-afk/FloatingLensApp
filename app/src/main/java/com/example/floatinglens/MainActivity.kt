@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -59,14 +60,19 @@ class MainActivity : Activity() {
         }
 
         startBtn = Button(this).apply {
-            text = "2. Start Floating Lens (Screen Capture)"
+            text = "2. Start Floating Lens"
             setOnClickListener {
                 if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "Pehle Step 1 (Overlay) allow karein", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Pehle Step 1 allow karein", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_CAPTURE)
+                val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                } else {
+                    mpm.createScreenCaptureIntent()
+                }
+                startActivityForResult(captureIntent, REQ_SCREEN_CAPTURE)
             }
         }
 
@@ -103,7 +109,7 @@ class MainActivity : Activity() {
     private fun updateUI() {
         val hasOverlay = Settings.canDrawOverlays(this)
         if (hasOverlay) {
-            statusText.text = "Overlay Permission: ALLOWED ✓\nAb 'Start Floating Lens' dabayein aur Screen Capture allow karein."
+            statusText.text = "Overlay Permission: ALLOWED ✓\nAb 'Start Floating Lens' dabayein aur 'Start now' tap karein."
             statusText.setTextColor(Color.parseColor("#2E7D32"))
             overlayBtn.isEnabled = false
             startBtn.isEnabled = true
@@ -130,7 +136,7 @@ class MainActivity : Activity() {
                 }
                 moveTaskToBack(true)
             } else {
-                Toast.makeText(this, "Screen Capture permission deny ho gayi", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Screen Capture allow nahi hua", Toast.LENGTH_SHORT).show()
             }
         }
     }

@@ -42,8 +42,13 @@ class FloatingLensService : Service() {
     private lateinit var params: WindowManager.LayoutParams
 
     private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var isCapturing = false
+    @Volatile private var captureRequested = false
+    private var captureWidth = 0
+    private var captureHeight = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,14 +64,16 @@ class FloatingLensService : Service() {
         }
 
         if (resultCode == Activity.RESULT_OK && data != null) {
+            cleanupProjection()
             val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjection?.stop()
             mediaProjection = mpm.getMediaProjection(resultCode, data)
             mediaProjection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     stopSelf()
                 }
             }, mainHandler)
+
+            setupPersistentVirtualDisplay()
 
             if (floatingIcon == null) {
                 setupViews()
@@ -96,6 +103,99 @@ class FloatingLensService : Service() {
                 startForeground(1, notification)
             }
         }
+    }
+
+    private fun setupPersistentVirtualDisplay() {
+        val metrics = resources.displayMetrics
+        captureWidth = metrics.widthPixels
+        captureHeight = metrics.heightPixels
+        val density = metrics.densityDpi
+
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
+        imageReader?.setOnImageAvailableListener({ reader ->
+            val image = try {
+                reader.acquireLatestImage()
+            } catch (_: Exception) {
+                null
+            } ?: return@setOnImageAvailableListener
+
+            if (!captureRequested) {
+                image.close()
+                return@setOnImageAvailableListener
+            }
+
+            captureRequested = false
+            mainHandler.removeCallbacks(captureTimeoutRunnable)
+
+            try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * captureWidth
+
+                val fullBitmap = Bitmap.createBitmap(
+                    captureWidth + rowPadding / pixelStride,
+                    captureHeight,
+                    Bitmap.Config.ARGB_8888
+                )
+                fullBitmap.copyPixelsFromBuffer(buffer)
+                val croppedBitmap = Bitmap.createBitmap(fullBitmap, 0, 0, captureWidth, captureHeight)
+                fullBitmap.recycle()
+
+                val file = File(cacheDir, "lens_capture.jpg")
+                FileOutputStream(file).use { out ->
+                    croppedBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                croppedBitmap.recycle()
+
+                val uri = FileProvider.getUriForFile(
+                    this,
+                    "com.example.floatinglens.fileprovider",
+                    file
+                )
+                openImageInGoogleLens(uri)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Capture error: ${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                image.close()
+                floatingIcon?.visibility = View.VISIBLE
+            }
+        }, mainHandler)
+
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "LensCaptureDisplay",
+            captureWidth,
+            captureHeight,
+            density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface,
+            null,
+            mainHandler
+        )
+    }
+
+    private val captureTimeoutRunnable = Runnable {
+        if (captureRequested) {
+            captureRequested = false
+            floatingIcon?.visibility = View.VISIBLE
+            Toast.makeText(this, "Screen static thi, dubara tap karein", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun triggerCapture() {
+        if (mediaProjection == null || virtualDisplay == null) {
+            Toast.makeText(this, "App khol kar dubara Start dabayein", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (captureRequested) return
+
+        // Button hide hote hi screen redraw hogi aur fresh frame capture ho jaayega
+        floatingIcon?.visibility = View.INVISIBLE
+        mainHandler.postDelayed({
+            captureRequested = true
+            mainHandler.postDelayed(captureTimeoutRunnable, 1500)
+        }, 80)
     }
 
     private fun setupViews() {
@@ -190,7 +290,7 @@ class FloatingLensService : Service() {
                 MotionEvent.ACTION_UP -> {
                     closeView?.visibility = View.GONE
                     if (!isDragging) {
-                        captureScreenAndOpenLens()
+                        triggerCapture()
                     } else {
                         val inCloseZone = event.rawY >= closeZoneY &&
                                 abs(event.rawX - (screenWidth / 2f)) <= closeZoneHalfWidth
@@ -208,83 +308,6 @@ class FloatingLensService : Service() {
         }
 
         windowManager.addView(floatingIcon, params)
-    }
-
-    private fun captureScreenAndOpenLens() {
-        val projection = mediaProjection
-        if (projection == null) {
-            Toast.makeText(this, "App khol kar dubara Start dabayein", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (isCapturing) return
-        isCapturing = true
-
-        // Screenshot me floating button na aaye
-        floatingIcon?.visibility = View.INVISIBLE
-
-        mainHandler.postDelayed({
-            val metrics = resources.displayMetrics
-            val width = metrics.widthPixels
-            val height = metrics.heightPixels
-            val density = metrics.densityDpi
-
-            val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            var virtualDisplay: VirtualDisplay? = null
-
-            imageReader.setOnImageAvailableListener({ reader ->
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-                reader.setOnImageAvailableListener(null, null)
-
-                try {
-                    val plane = image.planes[0]
-                    val buffer = plane.buffer
-                    val pixelStride = plane.pixelStride
-                    val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * width
-
-                    val fullBitmap = Bitmap.createBitmap(
-                        width + rowPadding / pixelStride,
-                        height,
-                        Bitmap.Config.ARGB_8888
-                    )
-                    fullBitmap.copyPixelsFromBuffer(buffer)
-                    val croppedBitmap = Bitmap.createBitmap(fullBitmap, 0, 0, width, height)
-                    fullBitmap.recycle()
-
-                    val file = File(cacheDir, "lens_capture.jpg")
-                    FileOutputStream(file).use { out ->
-                        croppedBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                    }
-                    croppedBitmap.recycle()
-
-                    val uri = FileProvider.getUriForFile(
-                        this,
-                        "com.example.floatinglens.fileprovider",
-                        file
-                    )
-                    openImageInGoogleLens(uri)
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Capture error: ${e.message}", Toast.LENGTH_SHORT).show()
-                } finally {
-                    image.close()
-                    virtualDisplay?.release()
-                    imageReader.close()
-                    floatingIcon?.visibility = View.VISIBLE
-                    isCapturing = false
-                }
-            }, mainHandler)
-
-            virtualDisplay = projection.createVirtualDisplay(
-                "LensCaptureDisplay",
-                width,
-                height,
-                density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.surface,
-                null,
-                mainHandler
-            )
-        }, 150)
     }
 
     private fun openImageInGoogleLens(uri: Uri) {
@@ -319,10 +342,19 @@ class FloatingLensService : Service() {
         })
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
+    private fun cleanupProjection() {
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
         mediaProjection?.stop()
         mediaProjection = null
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
+        cleanupProjection()
         floatingIcon?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         closeView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         floatingIcon = null
